@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
@@ -35,7 +34,7 @@ class ImageService:
         context: Context,
         apis: dict[str, BaseImageAPI],
         data_dir: Path,
-        logger: logging.Logger,
+        logger: Any,
     ) -> None:
         """Register both APIs with shared accounting and delivery state.
 
