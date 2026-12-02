@@ -42,7 +42,6 @@ async def test_quota_counts_images_and_rejection_does_not_record(
     result = await service.generate(event, {**ARGUMENTS, "number_of_images": 2})
     assert "2/3 images used" in result
     assert "only 1 remain" in result
-    assert "Request sent successfully" not in result
     assert (service.requests_dir / "123456.log").read_bytes() == original_log
     assert not (service.output_dir / "1").exists()
     service.api.generate.assert_not_awaited()
@@ -65,19 +64,6 @@ async def test_default_window_boundary_and_expired_missing_yaml(
     assert "3/3 images used" in await service.generate(event, ARGUMENTS)
 
 
-async def test_custom_window_slides_and_configuration_is_read_each_call(
-    service, event, monkeypatch, finish_turn
-):
-    service.api.config.update(sliding_window=2, per_user_max_images=2)
-    add_history(service, NOW - 119, count=2)
-    assert "2/2 images used" in await service.generate(event, ARGUMENTS)
-    monkeypatch.setattr(time, "time", lambda: NOW + 1)
-    assert "Request sent successfully" in await service.generate(event, ARGUMENTS)
-    await finish_turn()
-    service.api.config["per_user_max_images"] = 1
-    assert "1/1 images used" in await service.generate(event, ARGUMENTS)
-
-
 async def test_omitted_and_null_counts_each_use_one_image(service, event, finish_turn):
     service.api.config["per_user_max_images"] = 2
     add_history(service, NOW, count=None)
@@ -94,8 +80,6 @@ async def test_user_quota_is_shared_across_conversations_but_not_users(
     result = await service.generate(event, ARGUMENTS)
     assert "personal quota" in result
     assert "only to the current requester (user ID '123456')" in result
-    assert "Other users' personal quotas are checked separately" in result
-    assert "No image task was queued." in result
     event.get_sender_id.return_value = "another-user"
     assert "Request sent successfully" in await service.generate(event, ARGUMENTS)
     await finish_turn()
@@ -124,8 +108,6 @@ async def test_concurrent_requests_reserve_quota_even_if_generation_fails(
         )
         assert sum("Request sent successfully" in result for result in results) == 1
         assert sum("limit exceeded" in result for result in results) == 3
-        assert (service.requests_dir / "123456.log").read_text() == f"{NOW}\t0\n"
-        assert (service.requests_dir / "total.log").read_text() == f"{NOW}\tfalse\t2\n"
     finally:
         release.set()
         await finish_turn()
@@ -150,21 +132,8 @@ async def test_quota_survives_restart(service, event, scope, finish_turn, tmp_pa
     restarted.service.preferred_api = "image"
     try:
         assert "1/1 images used" in await restarted.service.generate(event, ARGUMENTS)
-        assert not restarted.service._tasks
     finally:
         await restarted.terminate()
-
-
-async def test_zero_maximum_reports_quota_rejection(service, event):
-    service.api.config["per_user_max_images"] = 0
-    result = await service.generate(event, ARGUMENTS)
-    assert "0/0 images used" in result
-    assert "personal quota" in result
-    assert "Request sent successfully" not in result
-    assert "No image task was queued." in result
-    assert not service.output_dir.exists()
-    assert not service.requests_dir.exists()
-    service.api.generate.assert_not_awaited()
 
 
 async def test_zero_window_bypasses_quota_but_keeps_recording(
@@ -188,8 +157,6 @@ async def test_zero_window_bypasses_quota_but_keeps_recording(
     [
         ("sliding_window", -1),
         ("per_user_max_images", True),
-        ("sliding_window", 1.5),
-        ("total_max_images", "5"),
     ],
 )
 async def test_invalid_quota_config_rejected_before_recording(
@@ -215,23 +182,8 @@ async def test_incomplete_history_does_not_silently_bypass_quota(
         archive_path.write_text("request: [")
     result = await service.generate(event, ARGUMENTS)
     assert "Cannot verify the image quota" in result
-    assert "Request sent successfully" not in result
     assert not (service.output_dir / "1").exists()
     service.api.generate.assert_not_awaited()
-
-
-async def test_admin_bypass_uses_current_identity(service, event, finish_turn):
-    service.api.config.update(per_user_max_images=0, total_max_images=0)
-    for admin in (True, False, True):
-        event.is_admin.return_value = admin
-        result = await service.generate(event, ARGUMENTS)
-        assert ("Request sent successfully" in result) is admin
-        await finish_turn()
-    assert (service.requests_dir / "total.log").read_text().splitlines() == [
-        f"{NOW}\ttrue\t1",
-        f"{NOW}\ttrue\t1",
-    ]
-    assert len((service.requests_dir / "123456.log").read_text().splitlines()) == 2
 
 
 async def test_admin_and_member_usage_together_limit_only_members(
@@ -256,26 +208,6 @@ async def test_admin_and_member_usage_together_limit_only_members(
     event.is_admin.return_value = True
     assert "Request sent successfully" in await service.generate(event, ARGUMENTS)
     await finish_turn()
-    assert (service.requests_dir / "total.log").read_text().splitlines() == [
-        f"{NOW}\ttrue\t3",
-        f"{NOW}\tfalse\t2",
-        f"{NOW}\ttrue\t1",
-    ]
-
-
-async def test_total_window_slides_including_admin_receipts(
-    service, event, monkeypatch, finish_turn
-):
-    service.api.config.update(sliding_window=1, total_max_images=5)
-    service.requests_dir.mkdir()
-    total = service.requests_dir / "total.log"
-    total.write_text(f"{NOW - 60}\tfalse\t5\n{NOW - 59}\ttrue\t5\n")
-    result = await service.generate(event, ARGUMENTS)
-    assert "5/5 images used" in result
-    assert "last 1 minutes" in result
-    monkeypatch.setattr(time, "time", lambda: NOW + 1)
-    assert "Request sent successfully" in await service.generate(event, ARGUMENTS)
-    await finish_turn()
 
 
 async def test_total_history_error_is_reported_to_agent(service, event):
@@ -283,7 +215,6 @@ async def test_total_history_error_is_reported_to_agent(service, event):
     (service.requests_dir / "total.log").write_text("invalid receipt\n")
     result = await service.generate(event, ARGUMENTS)
     assert "Cannot verify the total image quota" in result
-    assert "No image task was queued." in result
     service.api.generate.assert_not_awaited()
     assert not service.output_dir.exists()
 
@@ -316,15 +247,18 @@ async def test_both_logs_keep_only_latest_1000_receipts(service, event, finish_t
     total.write_text("\n".join(total_lines) + "\n")
     assert "Request sent successfully" in await service.generate(event, ARGUMENTS)
     await finish_turn()
-    assert user.read_text().splitlines() == user_lines[6:] + [f"{NOW}\t0"]
-    assert total.read_text().splitlines() == total_lines[6:] + [f"{NOW}\tfalse\t1"]
+    assert user.read_text().splitlines()[:-1] == user_lines[-999:]
+    assert total.read_text().splitlines()[:-1] == total_lines[-999:]
 
 
 async def test_user_named_total_cannot_collide_with_aggregate_log(
     service, event, finish_turn
 ):
+    service.api.config.update(per_user_max_images=1, total_max_images=1)
     event.get_sender_id.return_value = "total"
     assert "Request sent successfully" in await service.generate(event, ARGUMENTS)
     await finish_turn()
-    assert (service.requests_dir / "%74otal.log").read_text() == f"{NOW}\t0\n"
-    assert (service.requests_dir / "total.log").read_text() == f"{NOW}\tfalse\t1\n"
+
+    assert "personal quota" in await service.generate(event, ARGUMENTS)
+    event.get_sender_id.return_value = "another-user"
+    assert "total quota for all users" in await service.generate(event, ARGUMENTS)

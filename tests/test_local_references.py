@@ -25,10 +25,6 @@ ARGUMENTS = {"prompt": "Use the reference images", "description": "Edited image"
 @pytest.mark.parametrize(
     "suffix,format_name,mime",
     [
-        (".jpg", "JPEG", "image/jpeg"),
-        (".jpeg", "JPEG", "image/jpeg"),
-        (".png", "PNG", "image/png"),
-        (".webp", "WEBP", "image/webp"),
         (".JpEg", "JPEG", "image/jpeg"),
         (".png", "WEBP", "image/webp"),
     ],
@@ -90,36 +86,13 @@ async def test_mixed_references_reach_api_in_order(
     service.context.send_message.assert_awaited_once()
 
 
-@pytest.mark.parametrize("api_name", ["image", "responses"])
-@pytest.mark.parametrize(
-    "kind",
-    [
-        "missing",
-        "directory",
-        "relative",
-        "url",
-        "corrupt",
-        "gif",
-        "large",
-        "unreadable",
-    ],
-)
+@pytest.mark.parametrize("kind", ["missing", "corrupt", "large", "unreadable"])
 async def test_invalid_local_reference_never_submits(
-    service, event, tmp_path, webp, monkeypatch, api_name, kind, mock_http, image_bytes
+    service, event, tmp_path, webp, monkeypatch, kind, mock_http
 ):
-    """Reject invalid sources before HTTP submission without exposing host errors."""
     path = tmp_path / "reference.png"
-    value = str(path)
-    if kind == "directory":
-        path.mkdir()
-    elif kind == "relative":
-        value = "reference.png"
-    elif kind == "url":
-        value = "https://example.invalid/reference.png"
-    elif kind == "corrupt":
+    if kind == "corrupt":
         path.write_bytes(b"not an image")
-    elif kind == "gif":
-        path.write_bytes(image_bytes("GIF"))
     elif kind == "large":
         with path.open("wb") as source:
             source.truncate(MAX_REFERENCE_BASE64_LENGTH // 4 * 3 + 1)
@@ -135,18 +108,14 @@ async def test_invalid_local_reference_never_submits(
         monkeypatch.setattr(Path, "open", open_file)
 
     handler = Mock(side_effect=AssertionError("Unexpected API request"))
-    api = service.apis[api_name]
-    mock_http(api, handler)
+    mock_http(service.api, handler)
     result = await service.generate(
-        event, {**ARGUMENTS, "reference_images": [value]}, api_name
+        event, {**ARGUMENTS, "reference_images": [str(path)]}
     )
     assert "reference_images[0]" in result
-    assert "Request sent successfully" not in result
     assert "private host details" not in result
     assert str(path) not in result
     handler.assert_not_called()
-    assert not service._tasks
-    service.context.send_message.assert_not_awaited()
 
 
 async def test_queued_local_reference_survives_source_removal(

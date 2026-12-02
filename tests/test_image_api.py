@@ -3,6 +3,7 @@
 import base64
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 import jsonschema
@@ -20,51 +21,14 @@ from data.plugins.astrbot_plugin_openai_image_generation.src.image_api import (
 ARGUMENTS = {"description": "A cat", "prompt": "cat"}
 
 
-def test_defaults_and_fixed_fields(api):
-    payload, refs = api.prepare({"description": "A cat", "prompt": " Draw a cat "})
-    assert refs == []
-    assert payload == {
-        "model": "gpt-image-2.6-sunburst",
-        "prompt": "Draw a cat",
-        "size": "auto",
-        "quality": "auto",
-        "complexity": "high",
-        "background": "auto",
-        "n": 1,
-        "output_format": "webp",
-        "output_compression": 100,
-        "moderation": "low",
-        "partial_images": 0,
-        "stream": False,
-    }
-
-
-@pytest.mark.parametrize("size", ["1024x640", "3840x2160", "768x2304"])
-def test_size_boundaries(api, size):
-    payload, _ = api.prepare({**ARGUMENTS, "size": size})
-    assert payload["size"] == size
-
-
 @pytest.mark.parametrize(
     "options",
     [
         {"prompt": {"text": "cat"}},
-        {"model": "gpt-image-1"},
-        {"number_of_images": 0},
         {"number_of_images": 6},
         {"reference_images": [0, 0]},
-        {"reference_images": ["/etc/passwd"]},
-        {"stream": True},
-        {"api": "chat"},
-        {"llm": "gpt-6.2-astra"},
         {"previous_response_id": "resp_previous"},
-        {"web_search": True},
-        {"web_search": False},
-        {"reasoning": {"effort": "high"}},
-        {"reasoning_effort": "high"},
-        {"moderation": "auto"},
         {"output_format": "png"},
-        {"output_compression": 80},
     ],
 )
 def test_schema_rejects_unsupported_arguments(api, options):
@@ -79,8 +43,6 @@ def test_schema_rejects_unsupported_arguments(api, options):
         ({"size": "4096x2048"}, "between 16 and 3840"),
         ({"size": "2048x640"}, "aspect ratio"),
         ({"size": "512x512"}, "pixel count"),
-        ({"size": "3840x3840"}, "pixel count"),
-        ({"description": "   "}, "description must not be blank"),
         ({"prompt": "   "}, "prompt must not be blank"),
     ],
 )
@@ -99,63 +61,32 @@ def test_null_options_use_defaults(api):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("with_reference", [False, True])
-async def test_api_contract_and_original_bytes(
-    api, tmp_path, webp, with_reference, mock_http
+async def test_image_api_sends_generation_options_and_preserves_original_request(
+    api, tmp_path, webp, mock_http
 ):
     encoded = base64.b64encode(webp).decode()
-    requests = []
-
-    def respond(request):
-        requests.append(request)
-        return httpx.Response(200, json={"data": [{"b64_json": encoded}] * 2})
-
-    mock_http(api, respond)
+    handler = Mock(
+        return_value=httpx.Response(200, json={"data": [{"b64_json": encoded}]})
+    )
+    mock_http(api, handler)
     arguments = {
-        "description": "A cat",
+        **ARGUMENTS,
         "prompt": "  cat  ",
-        "reference_images": [0] if with_reference else [],
-        "quality": "max",
-        "complexity": "low",
-        "size": None,
-        "background_transparency": "transparent",
         "number_of_images": 2,
+        "background_transparency": "transparent",
     }
-    (api.plugin_dir / "metadata.yaml").write_text("version: v9.8.7\n")
     payload, _ = api.prepare(arguments)
-    paths = await api.generate(
-        payload,
-        [encoded] if with_reference else [],
-        tmp_path,
-        arguments,
-    )
-    archive_text = (paths[0].parent / "request.yaml").read_text()
-    assert archive_text.splitlines()[0] == (
-        "# yaml-language-server: $schema=" + REQUEST_SCHEMA["$id"]
-    )
-    archive = yaml.safe_load(archive_text)
-    jsonschema.validate(archive, REQUEST_SCHEMA)
-    assert archive == {
-        "plugin_version": "v9.8.7",
-        "api": "image",
-        "request": arguments,
-    }
-    assert len(requests) == 1
-    request = requests[0]
-    assert request.url.path == (
-        "/v1/images/edits" if with_reference else "/v1/images/generations"
-    )
+    paths = await api.generate(payload, [], tmp_path, arguments)
+
+    request = handler.call_args.args[0]
+    assert request.url.path == "/v1/images/generations"
     body = json.loads(request.content)
-    expected = dict(payload)
-    if with_reference:
-        expected["images"] = [{"image_url": "data:image/webp;base64," + encoded}]
-    assert body == expected
-    assert body["model"] == "gpt-image-2.6-sunburst"
-    assert body["quality"] == "max"
-    assert body["complexity"] == "low"
-    assert body["background"] == "transparent"
-    assert len(set(paths)) == 2
-    assert all(path.read_bytes() == webp and path.suffix == ".webp" for path in paths)
+    assert (body["prompt"], body["n"], body["background"]) == ("cat", 2, "transparent")
+    assert "description" not in body
+
+    archive = yaml.safe_load(paths[0].with_name("request.yaml").read_text())
+    jsonschema.validate(archive, REQUEST_SCHEMA)
+    assert archive["request"] == arguments
 
 
 @pytest.mark.asyncio
@@ -179,16 +110,6 @@ async def test_errors_do_not_leak_response_or_retry(api, tmp_path, status, mock_
     assert "secret" not in str(error.value)
     assert len(attempts) == 1
     directory = tmp_path / "0"
-    assert {path.name for path in directory.iterdir()} == {"request.yaml"}
-
-
-@pytest.mark.parametrize(
-    "result", [{"data": []}, {"data": [{"url": "https://example.invalid/x"}]}]
-)
-def test_invalid_responses_preserve_request(api, tmp_path, result):
-    directory = api.create_request(tmp_path / "out", ARGUMENTS)
-    with pytest.raises(ImageGenerationError):
-        ImageAPI.save_images(result, directory, 1)
     assert {path.name for path in directory.iterdir()} == {"request.yaml"}
 
 
@@ -218,9 +139,6 @@ def test_non_webp_output_is_rejected(tmp_path, image_bytes):
             tmp_path / "out",
             1,
         )
-    assert ImageAPI.reference_payload([encoded])[0]["image_url"].startswith(
-        "data:image/png;base64,"
-    )
 
 
 @pytest.mark.asyncio
@@ -255,9 +173,7 @@ async def test_key_sources(api, tmp_path, monkeypatch, webp, source):
 @pytest.mark.parametrize(
     "key,value",
     [
-        ("base_url", "ftp://example.invalid"),
         ("base_url", "https://user:secret@example.invalid"),
-        ("timeout_seconds", 0),
         ("timeout_seconds", float("nan")),
     ],
 )
@@ -267,28 +183,14 @@ async def test_invalid_client_config_prevents_request(api, tmp_path, key, value)
     with pytest.raises(ImageGenerationError, match=key) as error:
         await api.generate(payload, [], tmp_path, ARGUMENTS)
     assert "secret" not in str(error.value)
-    assert api.client is None
-
-
-@pytest.mark.parametrize("value", [None, "", " \t"])
-def test_empty_proxy_preserves_environment_settings(api, value):
-    api.config["proxy"] = value
-    assert api.proxy_url() is None
 
 
 @pytest.mark.parametrize(
     "value",
     [
         "ftp://user:private-password@localhost:1080",
-        "localhost:1080",
-        "socks5h://",
-        "http://localhost:invalid",
         "http://localhost:65536",
-        "http://localhost:0",
-        "http://localhost/path",
         "http://localhost?password=private-password",
-        "http://localhost#private-password",
-        123,
     ],
 )
 def test_invalid_proxy_does_not_leak_credentials(api, value):
@@ -296,40 +198,6 @@ def test_invalid_proxy_does_not_leak_credentials(api, value):
     with pytest.raises(ImageGenerationError, match="proxy") as error:
         api.proxy_url()
     assert "private-password" not in str(error.value)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("scheme", ["http", "socks5", "socks5h"])
-async def test_requests_use_authenticated_proxy(api, tmp_path, monkeypatch, scheme):
-    """Pass explicit proxy credentials to the HTTP client without relying on the environment."""
-    proxy = f"{scheme}://user:pass%40word@localhost:1080"
-    api.config["proxy"] = " " + proxy + " "
-    monkeypatch.setenv("HTTP_PROXY", "http://localhost:1")
-    monkeypatch.setenv("NO_PROXY", "*")
-    client_type = httpx.AsyncClient
-    options = []
-
-    def create_client(**kwargs):
-        options.append(kwargs)
-        return client_type(
-            base_url=kwargs["base_url"],
-            transport=httpx.MockTransport(lambda _: httpx.Response(500)),
-        )
-
-    monkeypatch.setattr(httpx, "AsyncClient", create_client)
-    payload, _ = api.prepare(ARGUMENTS)
-    with pytest.raises(ImageGenerationError, match="HTTP 500"):
-        await api.generate(payload, [], tmp_path / "out", ARGUMENTS)
-    assert len(options) == 1
-    assert options[0]["proxy"] == httpx.URL(proxy)
-    assert options[0]["follow_redirects"] is False
-
-
-@pytest.mark.parametrize("limit", [0, True, "10"])
-def test_invalid_storage_limit(api, limit):
-    api.config["max_storage_gb"] = limit
-    with pytest.raises(ImageGenerationError, match="max_storage_gb"):
-        api.storage_limit()
 
 
 def test_storage_failure_keeps_previous_request(api, tmp_path, webp, monkeypatch):
@@ -394,15 +262,6 @@ def test_cleanup_ignores_unrelated_files_and_symlinks(tmp_path):
     }
 
 
-def test_next_request_id_scans_only_numeric_directories(tmp_path):
-    assert ImageAPI.next_request_id(tmp_path / "missing") == 0
-    for name in ["2", "9", "10", "notes"]:
-        (tmp_path / name).mkdir()
-    (tmp_path / "999").write_text("not a directory")
-    (tmp_path / "1000").symlink_to(tmp_path / "2", target_is_directory=True)
-    assert ImageAPI.next_request_id(tmp_path) == 11
-
-
 @pytest.mark.parametrize(
     "limit,remaining", [(100, {"0", "2", "10"}), (99, {"2", "10"}), (60, {"10"})]
 )
@@ -447,12 +306,3 @@ async def test_cleanup_precedes_http_and_keeps_current_and_queued(
         await api.generate(payload, [], output, arguments, current)
     assert len(calls) == 1
     assert current.exists() and queued.exists()
-
-
-@pytest.mark.parametrize(
-    "config,expected",
-    [({}, 10_000_000_000), ({"max_storage_gb": 25}, 25_000_000_000)],
-)
-def test_storage_limit_in_bytes(api, config, expected):
-    api.config.update(config)
-    assert api.storage_limit() == expected

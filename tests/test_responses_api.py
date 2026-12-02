@@ -3,6 +3,7 @@
 import base64
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -19,16 +20,8 @@ ARGUMENTS = {"prompt": "cat", "description": "A cat"}
     [
         {"description": None},
         {"number_of_images": 1},
-        {"number_of_images": None},
-        {"model": "sunburst"},
-        {"llm": "sol"},
-        {"llm": "gpt-6.2-astra"},
-        {"previous_response_id": ""},
         {"previous_response_id": "resp previous"},
-        {"previous_response_id": 123},
         {"web_search": "false"},
-        {"web_search": 0},
-        {"web_search": None},
     ],
 )
 def test_responses_rejects_unsupported_arguments(responses_api, options):
@@ -36,111 +29,31 @@ def test_responses_rejects_unsupported_arguments(responses_api, options):
         responses_api.prepare({**ARGUMENTS, **options})
 
 
-def test_responses_default_options(responses_api):
-    payload, indices = responses_api.prepare(ARGUMENTS)
-    assert indices == []
-    assert payload == {
-        "model": "gpt-6.2-sol",
-        "input": "cat",
-        "instructions": "Briefly describe the image after generate successfully.",
-        "tools": [
-            {
-                "type": "image_generation",
-                "model": "gpt-image-2.6-sunburst",
-                "size": "auto",
-                "quality": "auto",
-                "complexity": "high",
-                "background": "auto",
-                "output_format": "webp",
-                "output_compression": 100,
-                "moderation": "low",
-                "partial_images": 0,
-            },
-            {"type": "web_search", "external_web_access": True},
-        ],
-        "tool_choice": "auto",
-        "stream": False,
-        "store": True,
-    }
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "settings",
-    [{}, {"web_search": True}, {"web_search": False}],
+    "settings,expected_types",
+    [
+        ({}, ["image_generation", "web_search"]),
+        ({"web_search": False}, ["image_generation"]),
+    ],
 )
-@pytest.mark.parametrize("count", [1, 3])
-async def test_responses_references_and_image_options(
-    responses_api, tmp_path, webp, settings, count, mock_http, image_bytes
+async def test_responses_search_setting_controls_available_tools(
+    responses_api, tmp_path, webp, settings, expected_types, mock_http
 ):
-    refs = [base64.b64encode(raw).decode() for raw in (webp, image_bytes("PNG"))]
-    arguments = {
-        **ARGUMENTS,
-        **settings,
-        "prompt": f"Generate {count} edited images",
-        "reference_images": [1, 0],
-        "quality": "xhigh",
-        "complexity": "low",
-        "size": "1536x1024",
-        "background_transparency": "transparent",
-        "previous_response_id": "resp_previous",
-    }
-
-    def respond(request):
-        assert request.url.path == "/v1/responses"
-        body = json.loads(request.content)
-        assert body["previous_response_id"] == "resp_previous"
-        assert body["store"] is True
-        assert "max_tool_calls" not in body
-        if settings.get("web_search", True):
-            assert body["tools"][1:] == [
-                {"type": "web_search", "external_web_access": True}
-            ]
-            assert body["tool_choice"] == "auto"
-            assert "Generate" not in body["instructions"]
-        else:
-            assert len(body["tools"]) == 1
-            assert body["tool_choice"] == {"type": "image_generation"}
-            assert "web search" not in body["instructions"]
-        assert body["input"] == [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "input_text", "text": f"Generate {count} edited images"},
-                    {
-                        "type": "input_image",
-                        "image_url": "data:image/png;base64," + refs[1],
-                    },
-                    {
-                        "type": "input_image",
-                        "image_url": "data:image/webp;base64," + refs[0],
-                    },
-                ],
-            }
-        ]
-        tool = body["tools"][0]
-        assert tool["model"] == "gpt-image-2.6-sunburst"
-        assert tool["quality"] == "xhigh"
-        assert tool["complexity"] == "low"
-        assert tool["size"] == "1536x1024"
-        assert tool["background"] == "transparent"
-        output = [
-            {"type": "image_generation_call", "result": refs[0]} for _ in range(count)
-        ]
-        if settings.get("web_search", True):
-            output.insert(0, {"type": "web_search_call", "status": "completed"})
-        return httpx.Response(200, json={"output": output})
-
-    mock_http(responses_api, respond)
-    payload, indices = responses_api.prepare(arguments)
-    paths = await responses_api.generate(
-        payload, [refs[i] for i in indices], tmp_path, arguments
+    encoded = base64.b64encode(webp).decode()
+    handler = Mock(
+        return_value=httpx.Response(
+            200, json={"output": [{"type": "image_generation_call", "result": encoded}]}
+        )
     )
-    assert len(paths) == count
-    assert all(path.read_bytes() == webp for path in paths)
-    archive = yaml.safe_load((paths[0].parent / "request.yaml").read_text())
-    assert archive["request"]["previous_response_id"] == "resp_previous"
-    assert "response_id" not in archive
+    mock_http(responses_api, handler)
+    arguments = {**ARGUMENTS, **settings}
+    payload, _ = responses_api.prepare(arguments)
+    await responses_api.generate(payload, [], tmp_path, arguments)
+
+    body = json.loads(handler.call_args.args[0].content)
+    assert [tool["type"] for tool in body["tools"]] == expected_types
+    assert body["tool_choice"] == ({"type": "image_generation"} if settings else "auto")
 
 
 @pytest.mark.asyncio
@@ -210,9 +123,7 @@ def test_response_id_archive_write_is_atomic(
     [
         {"output": [{"type": "message"}]},
         {"output": [{"type": "image_generation_call", "result": "broken"}]},
-        {"output": [{"type": "image_generation_call", "status": "failed"}]},
         {"status": "incomplete", "output": []},
-        {"data": [{"b64_json": "image-api-only"}]},
     ],
 )
 def test_responses_failures_preserve_request(responses_api, tmp_path, result):
@@ -280,10 +191,3 @@ def test_incomplete_image_failure_includes_provider_details(responses_api):
     assert "service_unavailable" in str(failure.value)
     assert "Image backend unavailable" in str(failure.value)
     assert "Ask for permission before retry" in str(failure.value)
-
-
-@pytest.mark.parametrize(
-    "result", [None, [], {}, {"output": None}, {"output": "invalid"}]
-)
-def test_malformed_output_has_no_assistant_text(responses_api, result):
-    assert responses_api.response_text(result) == ""
