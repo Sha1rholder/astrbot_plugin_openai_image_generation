@@ -91,21 +91,42 @@ class RequestHistory:
 
     @staticmethod
     def _check_remaining_quota(
-        scope: str, used: int, requested: int, maximum: int, window_minutes: int
+        used: int,
+        requested: int,
+        maximum: int,
+        window_minutes: int,
+        *,
+        user_id: str | None = None,
     ) -> None:
-        """Reject excess usage with an actionable explanation for the agent."""
-        if used + requested > maximum:
-            raise ImageGenerationError(
-                f"Image generation limit exceeded: {used}/{maximum} images used in "
-                f"the last {window_minutes} minutes ({scope}); this request needs {requested}, "
-                f"but only {max(0, maximum - used)} remain. "
-                "No image task was queued. Tell the user that their image request was not "
-                f"submitted because the {scope} would be exceeded. Explain the window, "
-                "used quota, remaining quota and requested image count in the user's language. "
-                "Suggest waiting for earlier requests to leave the window, or requesting "
-                "fewer images only if quota remains. Do not claim generation has started. "
-                "A corrected request may be submitted if it fits the remaining quota."
+        """Reject requests that exceed the applicable quota.
+
+        Args:
+            used: Images already accepted in the window.
+            requested: Images required by the new request.
+            maximum: Configured image quota.
+            window_minutes: Sliding-window duration.
+            user_id: Requester whose personal quota is checked, or None for the total.
+
+        Raises:
+            ImageGenerationError: If the request would exceed the quota.
+        """
+        if used + requested <= maximum:
+            return
+
+        scope = "total quota for all users"
+        requester_context = ""
+        if user_id is not None:
+            scope = "personal quota"
+            requester_context = (
+                f" This result applies only to the current requester (user ID {user_id!r})."
+                " Other users' personal quotas are checked separately when they request an image."
             )
+        raise ImageGenerationError(
+            f"Image generation limit exceeded: {used}/{maximum} images used in "
+            f"the last {window_minutes} minutes ({scope}); this request needs {requested}, "
+            f"but only {max(0, maximum - used)} remain. "
+            f"No image task was queued.{requester_context}"
+        )
 
     def _check_total_quota(self, log_path: Path, requested: int, now: int) -> None:
         """Count every accepted request, including administrators, in the total window."""
@@ -131,12 +152,9 @@ class RequestHistory:
         except (OSError, UnicodeError, ValueError):
             raise ImageGenerationError(
                 "Cannot verify the total image quota: total.log is unreadable or invalid. "
-                "No image task was queued. Tell the user generation could not start because "
-                "the shared usage history needs administrator attention. Restore valid history before submitting again."
+                "No image task was queued."
             ) from None
-        self._check_remaining_quota(
-            "total quota for all users", used, requested, maximum, window_minutes
-        )
+        self._check_remaining_quota(used, requested, maximum, window_minutes)
 
     def _check_user_quota(
         self, log_path: Path, user_id: str, requested: int, now: int
@@ -182,11 +200,8 @@ class RequestHistory:
             # Never treat missing or damaged in-window archives as unused quota.
             raise ImageGenerationError(
                 "Cannot verify the image quota: request history or an in-window "
-                "request.yaml is missing or invalid. Restore the history or wait for "
-                "affected requests to leave the window. No image task was queued. "
-                "Tell the user generation could not start because their usage history "
-                "could not be verified; ask them to contact an administrator. Restore valid history before submitting again."
+                "request.yaml is missing or invalid. No image task was queued."
             ) from None
         self._check_remaining_quota(
-            "personal quota", used, requested, maximum, window_minutes
+            used, requested, maximum, window_minutes, user_id=user_id
         )

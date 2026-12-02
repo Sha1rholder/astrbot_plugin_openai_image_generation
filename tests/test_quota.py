@@ -91,7 +91,11 @@ async def test_user_quota_is_shared_across_conversations_but_not_users(
 ):
     add_history(service, NOW, count=3)
     event.unified_msg_origin = "webchat:GroupMessage:another-group"
-    assert "limit exceeded" in await service.generate(event, ARGUMENTS)
+    result = await service.generate(event, ARGUMENTS)
+    assert "personal quota" in result
+    assert "only to the current requester (user ID '123456')" in result
+    assert "Other users' personal quotas are checked separately" in result
+    assert "No image task was queued." in result
     event.get_sender_id.return_value = "another-user"
     assert "Request sent successfully" in await service.generate(event, ARGUMENTS)
     await finish_turn()
@@ -151,13 +155,13 @@ async def test_quota_survives_restart(service, event, scope, finish_turn, tmp_pa
         await restarted.terminate()
 
 
-async def test_zero_maximum_rejects_with_actionable_message(service, event):
+async def test_zero_maximum_reports_quota_rejection(service, event):
     service.api.config["per_user_max_images"] = 0
     result = await service.generate(event, ARGUMENTS)
     assert "0/0 images used" in result
     assert "personal quota" in result
     assert "Request sent successfully" not in result
-    assert "A corrected request may be submitted" in result
+    assert "No image task was queued." in result
     assert not service.output_dir.exists()
     assert not service.requests_dir.exists()
     service.api.generate.assert_not_awaited()
@@ -279,7 +283,7 @@ async def test_total_history_error_is_reported_to_agent(service, event):
     (service.requests_dir / "total.log").write_text("invalid receipt\n")
     result = await service.generate(event, ARGUMENTS)
     assert "Cannot verify the total image quota" in result
-    assert "Tell the user" in result
+    assert "No image task was queued." in result
     service.api.generate.assert_not_awaited()
     assert not service.output_dir.exists()
 
@@ -298,6 +302,8 @@ async def test_shared_window_change_applies_to_both_quotas(service, event, finis
     result = await service.generate(event, ARGUMENTS)
     assert "2/1 images used" in result
     assert "total quota for all users" in result
+    assert "another-user" not in result
+    assert "personal quota" not in result
 
 
 async def test_both_logs_keep_only_latest_1000_receipts(service, event, finish_turn):
