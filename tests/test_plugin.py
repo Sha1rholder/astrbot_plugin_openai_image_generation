@@ -172,23 +172,6 @@ def test_invalid_backend_configuration(service, config, field):
 
 
 @pytest.mark.asyncio
-async def test_hint_is_idempotent_and_unconditional(plugin, service, event):
-    """Verify the hint is added once even with missing or disabled tools."""
-    tools = list(service.context.add_llm_tools.call_args.args)
-    req = ProviderRequest(system_prompt="Original persona", func_tool=ToolSet(tools))
-    await plugin.add_image_hint(event, req)
-    await plugin.add_image_hint(event, req)
-    assert req.system_prompt == "Original persona\n" + service.system_hint
-    for restricted in (None, ToolSet(tools[:1])):
-        req = ProviderRequest(system_prompt="Original persona", func_tool=restricted)
-        await plugin.add_image_hint(event, req)
-        assert req.system_prompt == "Original persona\n" + service.system_hint
-    tools[0].active = False
-    req = ProviderRequest(system_prompt="Original persona", func_tool=ToolSet(tools))
-    await plugin.add_image_hint(event, req)
-    assert req.system_prompt == "Original persona\n" + service.system_hint
-
-
 def test_reference_order_and_instructions(service, event):
     """Verify reference ordering, available indices, and model instructions."""
     first = Image.fromBase64("first")
@@ -833,8 +816,8 @@ async def test_pipeline_completion_releases_without_final_message(
     service.api.generate = AsyncMock(return_value=[])
 
     async def pipeline():
-        await plugin.add_image_hint(event, ProviderRequest())
-        assert "request body was sent successfully" in await service.generate(
+        await plugin.track_turn_completion(event, ProviderRequest())
+        assert "Request sent successfully" in await service.generate(
             event,
             ARGUMENTS,
         )

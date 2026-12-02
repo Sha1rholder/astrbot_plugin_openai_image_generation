@@ -15,7 +15,7 @@ from .generate import ImageGenerationError
 if TYPE_CHECKING:
     from .service import ImageService
 
-INSTRUCTIONS_TOOL_DESCRIPTION = "Check API key configuration, then read image generation instructions, local reference path usage and available attachment indices."
+INSTRUCTIONS_TOOL_DESCRIPTION = "Use tool `get_openai_image_generate_webp_instructions` to learn how to generate images via OpenAI API. "
 
 
 class InstructionsTool(FunctionTool[AstrAgentContext]):

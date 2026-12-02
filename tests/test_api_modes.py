@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import yaml
-from astrbot.api.provider import ProviderRequest
 
 
 @pytest.mark.asyncio
@@ -18,13 +17,8 @@ from astrbot.api.provider import ProviderRequest
     [{}, {"prefer_responses_api": True}, {"prefer_responses_api": False}],
     indirect=True,
 )
-async def test_preference_hint_and_both_guides(plugin, service, event, tool_context):
+async def test_preference_and_both_guides(plugin, service, tool_context):
     """Always prefer Responses API, including with obsolete configuration values."""
-    expected_hint = (Path(__file__).parents[1] / "src/injection.md").read_text().strip()
-    request = ProviderRequest(system_prompt="Original persona", func_tool=None)
-    await plugin.add_image_hint(event, request)
-    await plugin.add_image_hint(event, request)
-    assert request.system_prompt == "Original persona\n" + expected_hint
     tools = service.context.add_llm_tools.call_args.args
     assert tools[0].name == "get_openai_image_generate_webp_instructions"
     assert tools[1].api_name == "responses"

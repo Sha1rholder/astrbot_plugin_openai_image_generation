@@ -38,10 +38,16 @@ class WebpImagePlugin(Star):
         yield event.plain_result(self.service.instructions(event))
 
     @filter.on_llm_request()
-    async def add_image_hint(
-        self, event: AstrMessageEvent, req: ProviderRequest
+    async def track_turn_completion(
+        self, event: AstrMessageEvent, _req: ProviderRequest
     ) -> None:
-        self.service.add_image_hint(event, req)
+        """Track the foreground task for deferred image delivery.
+
+        Args:
+            event: Original message event.
+            _req: Provider request supplied by AstrBot.
+        """
+        self.service.track_turn_completion(event)
 
     @filter.on_agent_done()
     async def mark_agent_finished(
