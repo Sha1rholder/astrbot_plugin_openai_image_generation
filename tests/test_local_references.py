@@ -81,7 +81,7 @@ async def test_mixed_references_reach_api_in_order(
     mock_http(api, respond)
     arguments = {**ARGUMENTS, "reference_images": [str(path), 0]}
     result = await service.generate(event, arguments, api_name)
-    assert "request body was sent successfully" in result
+    assert "Request sent successfully" in result
     await finish_turn()
     assert len(requests) == 1
     archive = yaml.safe_load((service.output_dir / "0/request.yaml").read_text())
@@ -141,7 +141,7 @@ async def test_invalid_local_reference_never_submits(
         event, {**ARGUMENTS, "reference_images": [value]}, api_name
     )
     assert "reference_images[0]" in result
-    assert "request body was sent successfully" not in result
+    assert "Request sent successfully" not in result
     assert "private host details" not in result
     assert str(path) not in result
     handler.assert_not_called()
@@ -184,8 +184,6 @@ async def test_queued_local_reference_survives_source_removal(
         )
         await asyncio.wait_for(loaded.wait(), timeout=5)
         path.unlink()
-    assert "request body was sent successfully" in await asyncio.wait_for(
-        task, timeout=5
-    )
+    assert "Request sent successfully" in await asyncio.wait_for(task, timeout=5)
     await finish_turn()
     service.context.send_message.assert_awaited_once()

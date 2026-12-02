@@ -72,7 +72,7 @@ async def test_allowed_chats_keep_existing_tool_behavior(
         if tool.name.startswith("get_"):
             assert service.instructions_tool.guide in result
         else:
-            assert "request body was sent successfully" in result
+            assert "Request sent successfully" in result
     await finish_turn()
     for api in service.apis.values():
         api.generate.assert_awaited_once()

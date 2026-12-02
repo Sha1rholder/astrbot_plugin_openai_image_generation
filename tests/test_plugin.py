@@ -171,7 +171,6 @@ def test_invalid_backend_configuration(service, config, field):
         plugin_module.WebpImagePlugin(service.context, config)
 
 
-@pytest.mark.asyncio
 def test_reference_order_and_instructions(service, event):
     """Verify reference ordering, available indices, and model instructions."""
     first = Image.fromBase64("first")
@@ -209,7 +208,7 @@ async def test_generation_rechecks_key_before_enqueueing(service, event):
     service.api.generate = AsyncMock()
     result = await service.generate(event, ARGUMENTS)
     assert "no usable OPENAI_API_KEY" in result
-    assert "request body was sent successfully" not in result
+    assert "Request sent successfully" not in result
     assert not service._tasks
     assert (service.output_dir / "0" / "request.yaml").is_file()
     assert (service.requests_dir / "123456.log").is_file()
@@ -248,7 +247,7 @@ async def test_only_selected_references_are_loaded(
             "reference_images": indices,
         },
     )
-    assert "request body was sent successfully" in result
+    assert "Request sent successfully" in result
     await finish_turn()
     assert [call.args[0] for call in loader.await_args_list] == [
         [first, second][i] for i in indices
@@ -266,7 +265,7 @@ async def test_reference_loading_failure_prevents_api_call(service, event, monke
     service.api.generate = AsyncMock()
     result = await service.generate(event, {**ARGUMENTS, "reference_images": [0]})
     assert "No API request" in result
-    assert "request body was sent successfully" not in result
+    assert "Request sent successfully" not in result
     assert "private path" not in result
     service.api.generate.assert_not_awaited()
     service.context.send_message.assert_not_awaited()
@@ -287,13 +286,19 @@ async def test_combined_delivery_failure_never_regenerates(
         event,
         {"prompt": "Generate two cats", "description": "A cat"},
     )
-    assert "request body was sent successfully" in result
+    assert "Request sent successfully" in result
     await finish_turn()
     service.logger.warning.assert_called_once()
-    assert "Delivery status is unknown" in service.logger.warning.call_args.args[0]
+    assert (
+        "Background image delivery failed" in service.logger.warning.call_args.args[0]
+    )
     assert "private upstream" not in str(service.logger.warning.call_args)
     service.api.generate.assert_awaited_once()
     service.context.send_message.assert_awaited_once()
+    service.context.agent.run_turn.assert_awaited_once()
+    feedback = service.context.agent.run_turn.call_args.kwargs["input_message"][0].text
+    assert "Automatic image delivery: unconfirmed" in feedback
+    assert "private upstream" not in feedback
 
 
 @pytest.mark.asyncio
@@ -488,7 +493,7 @@ async def test_retention_waits_for_delivery(
         release.set()
         await finish_turn()
         result = await service.generate(event, arguments)
-        assert "request body was sent successfully" in result
+        assert "Request sent successfully" in result
         await finish_turn()
         assert not (service.output_dir / "0").exists()
         assert (service.output_dir / "2" / "0.webp").is_file()
@@ -549,9 +554,9 @@ async def test_tool_blocks_until_reference_loading_and_api_submission(
         arguments["prompt"] = "changed"
         release.set()
         result = await asyncio.wait_for(call, timeout=1)
-        assert "request body was sent successfully" in result
-        assert "Image generation has started in the background" in result
-        assert "You do not need to send the images yourself" in result
+        assert "Request sent successfully" in result
+        assert "Image generation has started in background" in result
+        assert "Do not send the images yourself" in result
         await service.mark_agent_finished(event)
         await service.release_image_results(event)
         await asyncio.wait_for(asyncio.gather(*service._tasks), timeout=1)
@@ -642,7 +647,6 @@ async def test_failures_return_to_model_before_submission_or_deliver_afterwards(
     if sent:
         assert "Request sent successfully" in result
         service.context.send_message.assert_not_awaited()
-        service.context.llm_generate.assert_not_awaited()
         service.context.agent.run_turn.assert_awaited_once()
         feedback = service.context.agent.run_turn.call_args.kwargs
         assert feedback["umo"] == event.unified_msg_origin
@@ -705,7 +709,7 @@ async def test_archive_failure_does_not_enqueue(service, event, monkeypatch):
     )
     service.api.generate = AsyncMock()
     result = await service.generate(event, ARGUMENTS)
-    assert "No image task was queued" in result
+    assert "No image generation task was queued" in result
     assert "private path" not in result
     assert not service._tasks
     service.api.generate.assert_not_awaited()
@@ -773,7 +777,7 @@ async def test_ready_results_wait_for_final_reply(
             ready.set()
 
     service._generate = prepare
-    assert "request body was sent successfully" in await service.generate(
+    assert "Request sent successfully" in await service.generate(
         event,
         ARGUMENTS,
     )
@@ -782,10 +786,12 @@ async def test_ready_results_wait_for_final_reply(
     await asyncio.sleep(0)
     service.context.send_message.assert_not_awaited()
     event.send.assert_not_awaited()
+    service.context.agent.run_turn.assert_not_awaited()
     await plugin.mark_agent_finished(event, Mock(), Mock())
     await asyncio.sleep(0)
     service.context.send_message.assert_not_awaited()
     event.send.assert_not_awaited()
+    service.context.agent.run_turn.assert_not_awaited()
     # Another event in the same conversation must not release this turn.
     other = create_autospec(plugin_module.AstrMessageEvent, instance=True)
     other.unified_msg_origin = event.unified_msg_origin
@@ -794,14 +800,26 @@ async def test_ready_results_wait_for_final_reply(
     await asyncio.sleep(0)
     service.context.send_message.assert_not_awaited()
     event.send.assert_not_awaited()
+    service.context.agent.run_turn.assert_not_awaited()
     await plugin.release_image_results(event)
     await asyncio.wait_for(asyncio.gather(*service._tasks), 1)
     sender = event.send if platform == "qq_official" else service.context.send_message
-    sender.assert_awaited_once()
     other_sender = (
         service.context.send_message if platform == "qq_official" else event.send
     )
     other_sender.assert_not_awaited()
+    if outcome == "success":
+        sender.assert_awaited_once()
+        service.context.agent.run_turn.assert_not_awaited()
+    else:
+        sender.assert_not_awaited()
+        service.context.agent.run_turn.assert_awaited_once()
+        feedback = service.context.agent.run_turn.call_args.kwargs
+        assert feedback["source_event"] is event
+        assert feedback["send_to_user"] is True
+        message = feedback["input_message"][0].text
+        assert ("HTTP 400" if outcome == "api_error" else "unexpected error") in message
+        assert "private details" not in message
     service.api.generate.assert_awaited_once()
 
 
@@ -839,7 +857,7 @@ async def test_pipeline_completion_releases_without_final_message(
 @pytest.mark.asyncio
 async def test_unload_cancels_result_waiting_for_reply(plugin, service, event):
     service.api.generate = AsyncMock(return_value=[])
-    assert "request body was sent successfully" in await service.generate(
+    assert "Request sent successfully" in await service.generate(
         event,
         ARGUMENTS,
     )
@@ -854,10 +872,10 @@ async def test_unload_cancels_result_waiting_for_reply(plugin, service, event):
     "outcome", ["text_only", "invalid_image", "incomplete", "success"]
 )
 @pytest.mark.parametrize("platform", ["webchat", "qq_official"])
-async def test_responses_text_is_private_feedback_even_without_valid_images(
+async def test_responses_text_is_sent_to_agent_even_without_valid_images(
     service, event, webp, finish_turn, outcome, platform, mock_http
 ):
-    """Forward delayed assistant output without putting it in user delivery."""
+    """Let the originating agent decide how to report delayed backend output."""
     internal = "Backend-only explanation for the agent"
     output = [
         {
@@ -898,22 +916,23 @@ async def test_responses_text_is_private_feedback_even_without_valid_images(
     event.send.assert_not_awaited()
     await finish_turn()
     sender = event.send if platform == "qq_official" else service.context.send_message
-    sender.assert_awaited_once()
-    assert internal not in str(sender.call_args)
-    assert "Backend refusal details" not in str(sender.call_args)
     service.context.agent.run_turn.assert_awaited_once()
     feedback = service.context.agent.run_turn.call_args.kwargs
-    assert feedback["send_to_user"] is False
+    assert feedback["send_to_user"] is True
     assert feedback["session_id"] == "original-session"
-    assert internal in feedback["input_message"][0].text
-    assert "Backend refusal details" in feedback["input_message"][0].text
-    if outcome != "success":
-        assert "Result type: failure notification" in feedback["input_message"][0].text
-        service.context.llm_generate.assert_awaited_once()
-        assert internal not in str(service.context.llm_generate.call_args)
+    assert feedback["source_event"] is event
+    message = feedback["input_message"][0].text
+    assert internal in message
+    assert "Backend refusal details" in message
+    if outcome == "success":
+        sender.assert_awaited_once()
+        assert internal not in str(sender.call_args)
+        assert "Backend refusal details" not in str(sender.call_args)
+        assert "Automatic image delivery: completed" in message
     else:
-        assert "Result type: generated images" in feedback["input_message"][0].text
-        service.context.llm_generate.assert_not_awaited()
+        service.context.send_message.assert_not_awaited()
+        event.send.assert_not_awaited()
+        assert "Image generation failed:" in message
 
 
 @pytest.mark.asyncio

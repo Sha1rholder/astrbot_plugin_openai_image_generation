@@ -72,7 +72,7 @@ async def test_both_apis_share_quota(
     results = await asyncio.gather(
         *(tool.call(tool_context, **arguments) for tool in tools)
     )
-    assert all("request body was sent successfully" in result for result in results)
+    assert all("Request sent successfully" in result for result in results)
     for tool in tools:
         assert "2/2 images used" in await tool.call(tool_context, **arguments)
     await plugin.mark_agent_finished(event, tool_context, None)
