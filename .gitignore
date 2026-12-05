@@ -1,5 +1,4 @@
-.local/
-AGENTS.override.md
+.local
 
-__pycache__/
+__pycache__
 .venv
