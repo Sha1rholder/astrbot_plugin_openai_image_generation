@@ -21,7 +21,7 @@ from .generate import (
 )
 
 RESPONSES_MODELS = {
-    "astra": "gpt-6.2-astra",
+    "astra": "gpt-6.3-astra",
     "sol": "gpt-6.2-sol",
     "terra": "gpt-6.1-terra",
     "luna": "gpt-6-luna",
